@@ -1,109 +1,48 @@
-# Analytics Consumer - Microserviço de Análise de Dados
+# analytics-consumer
 
-## Visão Geral
+Consumidor de eventos que alimenta o banco analítico do FitCore, um sistema acadêmico de gestão de academias feito em equipe.
 
-O Analytics Consumer é um microserviço responsável por consumir eventos financeiros, de funcionários e alunos através de filas RabbitMQ e consolidar essas informações em um banco de dados analítico PostgreSQL. Atua como um hub central de processamento de métricas para toda a plataforma Fitcore.
+[English](README.en.md)
 
-## Arquitetura e Funcionamento
+## Problema
 
-### Componentes Principais
+Os painéis precisam de dados de alunos, funcionários e finanças sem consultar o banco transacional. O serviço lê eventos do RabbitMQ e os consolida em um PostgreSQL separado.
 
-1. **Consumers**: Processam eventos específicos das filas RabbitMQ
-2. **Services**: Lógica de negócio para cálculos financeiros centralizados
-3. **Models**: Estruturas de dados para diferentes entidades
-4. **Utils**: Utilitários para processamento de datas e dados
+## Como rodar
 
-### Fluxo de Dados
+Com Docker Compose, a partir do repositório [infra](https://github.com/juander/infra), clonado ao lado deste em uma pasta `analytics-consumer`. O `.env` do Compose não é versionado e precisa definir `QUEUES` com as filas a consumir.
 
-```
-RabbitMQ Queues → Consumers → Services → PostgreSQL Analytics DB
+```bash
+docker compose --profile core --profile analytics up --build analytics-consumer
 ```
 
-## Responsabilidades por Domínio
+Sem Docker: Python 3.11, RabbitMQ e PostgreSQL na porta 5432. Variáveis: `RABBITMQ_*`, `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASS` e `QUEUES` (há uma lista padrão no código).
 
-### Dados Financeiros
-- **Receitas**: Pagamentos de alunos, receitas diversas
-- **Despesas**: Salários de funcionários, gastos operacionais
-- **Cálculos**: Lucro líquido, margem de lucro, agregações mensais
-- **Filas processadas**: 
-  - `finance.expense.registered`
-  - `finance.expense.deleted`
-  - `employee-paid-queue`
-
-### Dados de Funcionários
-- **Cadastros**: Registro de novos funcionários
-- **Atualizações**: Mudanças de cargo, status, demissões
-- **Métricas**: Funcionários ativos, histórico de contratações
-- **Filas processadas**: `analytics-cadastro-funcionario-queue`, `employee-dismissed-queue`
-
-### Dados de Alunos
-- **Matrículas**: Registro de novos alunos
-- **Planos**: Mudanças de plano, status de atividade
-- **Métricas**: Base de alunos ativos, tipos de plano
-- **Filas processadas**: `cadastro-aluno-queue`, filas de mudanças de status
-
-## Estrutura do Banco de Dados
-
-### Tabela `profit`
-Centraliza dados financeiros agregados por mês:
-- Receitas totais mensais
-- Despesas totais mensais
-- Lucro líquido calculado
-- Margem de lucro percentual
-- Períodos de início e fim
-
-### Tabelas de Entidades
-- `students_registered`: Métricas de alunos
-- `employees_registered`: Métricas de funcionários
-
-## Importância no Ecossistema
-
-### Para o Negócio
-- **Visibilidade Financeira**: Consolida dados financeiros dispersos em uma visão unificada
-- **Tomada de Decisão**: Fornece métricas em tempo real para gestão estratégica
-- **Controle Operacional**: Monitora gastos, receitas e performance mensal automaticamente
-
-### Para a Arquitetura
-- **Desacoplamento**: Permite que outros serviços publiquem eventos sem se preocupar com analytics
-- **Escalabilidade**: Processa eventos de forma assíncrona sem impactar performance dos serviços principais
-- **Consistência**: Garante que todas as métricas sigam a mesma lógica de cálculo
-- **Auditoria**: Mantém histórico completo de todas as transações e mudanças
-
-### Para Outros Microserviços
-- **API de Métricas**: Outros serviços podem consultar dados analíticos consolidados
-- **Relatórios**: Base de dados preparada para dashboards e relatórios gerenciais
-- **Alertas**: Pode disparar alertas baseados em métricas calculadas
-- **Integração**: Facilita integração com ferramentas de BI e análise externa
-
-## Configuração e Execução
-
-### Variáveis de Ambiente
-```
-RABBITMQ_HOST, RABBITMQ_USER, RABBITMQ_PASS
-DB_NAME, DB_USER, DB_PASS, DB_HOST
-QUEUES (lista de filas para processar)
+```bash
+pip install -r requirements.txt
+python analytics_consumer.py
 ```
 
-### Dependências
-- RabbitMQ para mensageria
-- PostgreSQL para persistência
-- Python 3.x com bibliotecas: pika, psycopg2, python-dateutil
+Se a tabela `profit` estiver vazia, o serviço a preenche com dados sintéticos de 24 meses. Para desligar: `AUTO_POPULATE_PROFIT=false`.
 
-### Inicialização
-O serviço automaticamente:
-1. Conecta-se ao PostgreSQL e RabbitMQ
-2. Cria tabelas necessárias
-3. Inicia população com dados históricos (opcional)
-4. Configura consumers para todas as filas definidas
-5. Mantém escuta contínua dos eventos
+## Decisões técnicas
 
-## Benefícios Estratégicos
+- Banco analítico separado, com tabelas de alunos, funcionários e resultado mensal.
+- Receitas e despesas são somadas por mês no momento em que o evento chega.
+- O serviço cria as próprias tabelas e tenta conectar ao RabbitMQ dez vezes antes de encerrar.
 
-- **Centralização**: Um único ponto de verdade para métricas de negócio
-- **Automação**: Cálculos financeiros automáticos eliminam trabalho manual
-- **Tempo Real**: Métricas atualizadas conforme eventos acontecem
-- **Histórico**: Preserva dados históricos para análises de tendência
-- **Flexibilidade**: Fácil adição de novas métricas e cálculos
-- **Confiabilidade**: Processamento robusto com tratamento de erros e rollback
+## Limites conhecidos
 
-Este microserviço é fundamental para transformar eventos operacionais em insights de negócio, fornecendo a base analítica necessária para o crescimento e gestão eficiente da plataforma Fitcore.
+- As mensagens são confirmadas antes do processamento (`auto_ack`): se houver erro, o evento se perde.
+- Não há controle de duplicidade nos eventos financeiros: uma mensagem repetida é somada de novo.
+- A lista padrão de filas não inclui as de mudança de plano e situação de aluno nem a de mudança de cargo.
+- O evento de assinatura de plano consulta um endereço fixo em `localhost`, o que não funciona dentro do contêiner.
+- Não há testes automatizados.
+
+## Stack
+
+Python 3.11, pika, psycopg2, PostgreSQL, RabbitMQ, Docker.
+
+## Autoria
+
+Projeto acadêmico em equipe (FitCore, 2025). Os commits deste repositório são de Juan Henrique Aguiar Paes.
